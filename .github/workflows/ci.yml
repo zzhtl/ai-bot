@@ -28,9 +28,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # PDF 解析的测试要用 poppler；LibreOffice 太大不装，旧版 Office 的测试会自动跳过
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils polkitd
 
       - run: bash deploy/tests/codex-service.sh
+      - name: Verify service installation and unprivileged restart with polkit
+        run: |
+          export HOME="$RUNNER_TEMP/deploy-home"
+          config="$HOME/config/ai-bot"
+          mkdir -p "$config/bin"
+          printf '[agent]\nbackend = "codex"\n' > "$config/config.toml"
+          touch "$config/ai-bot.env"
+          # 仅替代业务进程，安装、权限检查和重启都使用真实的 systemd 和 polkit。
+          printf '%s\n' '#!/bin/sh' '[ "$1" = doctor ] && exit 0' 'exec /usr/bin/sleep infinity' > "$config/bin/ai-bot"
+          chmod +x "$config/bin/ai-bot"
+          ./deploy/install-codex-service.sh
+          systemctl --no-ask-password restart ai-bot
+          systemctl is-active --quiet ai-bot
+          sudo systemctl stop ai-bot
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked

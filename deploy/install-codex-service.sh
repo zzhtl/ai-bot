@@ -116,11 +116,22 @@ sudo systemd-run --quiet --pipe --wait --collect --uid="$user" --working-directo
     "$config/bin/ai-bot" doctor --config "$config/config.toml"
 
 sudo install -m 0644 "$work/restart.rules" "$rule"
-# polkit 会异步重载规则，先确认本账号可以直接重启，避免中途停掉旧服务。
+# 只有受信任的调用方能传 unit、verb。由 sudo 发起查询，检查对象仍是原部署账号。
+# /proc/PID/stat 第 22 项是进程启动时间，跳过可能含空格的进程名和 PID。
+stat=$(<"/proc/$$/stat")
+read -ra fields <<< "${stat##*) }"
+subject="$$,${fields[19]},$UID"
 for attempt in {1..20}; do
-    if pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$$" \
-        -d unit ai-bot.service -d verb restart; then
+    if sudo pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$subject" \
+        -d unit ai-bot.service -d verb restart >"$work/pkcheck.log" 2>&1; then
         break
+    else
+        status=$?
+    fi
+    # 规则异步重载期间可能尚未授权。查询本身出错时直接报告。
+    if [[ $status != 1 && $status != 2 ]]; then
+        cat "$work/pkcheck.log" >&2
+        die "无法查询 $user 对 ai-bot.service 的重启权限（pkcheck 退出码 $status）"
     fi
     [[ $attempt -lt 20 ]] || die "未获得 ai-bot.service 的重启权限，请检查 polkit 规则 $rule"
     sleep 0.1

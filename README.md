@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/zzhtl/ai-bot/main/deploy/upgrade.sh
 
 ## 手动下载与校验
 
-在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.1`。
+在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.2`。
 
 ```bash
 base=https://github.com/zzhtl/ai-bot/releases/latest/download
@@ -79,7 +79,7 @@ systemctl restart ai-bot
 deploy/install-codex-service.sh
 ```
 
-安装和迁移需要 sudo 和支持 JavaScript 规则的 polkit。如果系统级 `ai-bot.service` 已由其他部署占用，脚本会退出。
+安装和迁移需要 sudo 和支持 JavaScript 规则的 polkit。从 `v0.1.2` 起，安装脚本通过 sudo 查询原账号的重启权限。旧版若报 `Only trusted callers`，用原部署账号重新执行[一键升级](#一键升级并重启)即可，无需手动修改权限。如果系统级 `ai-bot.service` 已由其他部署占用，脚本会退出。
 
 脚本在自检和权限检查通过后停止用户级服务，启动系统级服务。启动检查失败时会尝试恢复先前运行的用户级服务。切换成功后，脚本会禁用旧服务，将原文件备份为 `~/.config/systemd/user/ai-bot.service.bak`。切换会中断正在处理的任务，可在原卡片点「重试」。
 

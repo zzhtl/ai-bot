@@ -25,6 +25,7 @@ case ${0##*/} in
     sudo)
         case $1 in
             install) [[ ${!#} == "${HOME%/*}"/etc/* ]] || exit 2 ;;
+            pkcheck) export TRUSTED_CALLER=1 ;;
             systemctl|systemd-run) ;;
             *) exit 2 ;;
         esac
@@ -33,7 +34,14 @@ case ${0##*/} in
         if [[ $1 == show ]]; then echo "${FRAGMENT:-}"; fi
         if [[ $1 == restart ]]; then exit "${RESTART_STATUS:-0}"; fi ;;
     systemd-run) exit "${DOCTOR_STATUS:-0}" ;;
-    pkcheck) exit "${AUTH_STATUS:-0}" ;;
+    pkcheck)
+        if [[ ${TRUSTED_CALLER:-} != 1 ]]; then
+            echo 'Only trusted callers can pass details' >&2
+            exit 127
+        fi
+        start=$(awk '{print $22}' "/proc/$PPID/stat")
+        [[ $* == "--action-id org.freedesktop.systemd1.manage-units --process $PPID,$start,$UID -d unit ai-bot.service -d verb restart" ]] || exit 126
+        exit "${AUTH_STATUS:-0}" ;;
 esac
 STUB
 chmod +x "$sandbox/bin/stub"
@@ -44,6 +52,8 @@ fail() { echo "测试失败 $*" >&2; exit 1; }
 # 同名系统服务、自检失败、没有重启权限都不能影响旧服务。
 if FRAGMENT=/usr/lib/systemd/system/ai-bot.service run; then fail "覆盖其他部署"; fi
 if DOCTOR_STATUS=1 run; then fail "忽略自检失败"; fi
+if AUTH_STATUS=127 run; then fail "忽略 polkit 查询错误"; fi
+[[ $(grep -c '^pkcheck ' "$LOG") == 1 ]] || fail "重复请求被 polkit 拒绝的查询"
 if AUTH_STATUS=1 run; then fail "忽略权限不足"; fi
 [[ ! -e $unit && -f $legacy ]] || fail "提前切换"
 run --no-start

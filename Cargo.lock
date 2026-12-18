@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ai-bot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ai-bot-agent",
  "ai-bot-feishu",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "ai-bot-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "ai-bot-feishu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
