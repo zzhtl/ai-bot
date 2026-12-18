@@ -95,6 +95,10 @@ jobs:
             cmp "target/release/$binary" "$unpacked/$binary"
             "$unpacked/$binary" --version
           done
+          "$unpacked/ai-bot" --help > "$unpacked/help.txt"
+          for flag in --start --stop --restart; do
+            grep -F -- "$flag" "$unpacked/help.txt"
+          done
           for script in "$unpacked"/deploy/*.sh; do
             test -x "$script"
             bash -n "$script"

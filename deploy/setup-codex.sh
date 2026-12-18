@@ -4,18 +4,27 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
-REFERENCE=${1:-$HOME/qt/ai-bot/config.toml}
 CONFIG_DIR=$HOME/config/ai-bot
 CODEX_DIR=${CODEX_HOME:-$HOME/.codex}
 QTMCP_CONFIG_PATH=${QTMCP_CONFIG:-$HOME/.config/qtmcp/config.toml}
-START=${2:-}
-if [[ $# == 0 && -f $CONFIG_DIR/config.toml ]]; then
-    REFERENCE=$CONFIG_DIR/config.toml
+usage="用法：$0 [飞书参考配置路径] [--no-start]"
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "$usage"
+    echo "已有配置时直接升级并重启。--no-start 只安装和自检。"
+    echo "日常重启：systemctl restart ai-bot"
+    exit 0
 fi
 
-[[ $START == "" || $START == --no-start ]] || { echo "用法：setup-codex.sh [飞书参考配置目录] [--no-start]" >&2; exit 1; }
-[[ $EUID -ne 0 ]] || { echo "请用已登录 Codex 的普通账号运行，脚本会按需调用 sudo" >&2; exit 1; }
-programs=(codex qtmcp python3 systemctl systemd-run sudo pkcheck)
+REFERENCE=$HOME/qt/ai-bot/config.toml
+if [[ -f $CONFIG_DIR/config.toml ]]; then REFERENCE=$CONFIG_DIR/config.toml; fi
+if [[ $# -gt 0 && $1 != -* ]]; then
+    REFERENCE=$1
+    shift
+fi
+START=${1:-}
+[[ $# -le 1 && ( $START == "" || $START == --no-start ) ]] || { echo "$usage" >&2; exit 1; }
+[[ $EUID -ne 0 ]] || { echo "请用原部署账号运行，脚本会按需调用 sudo" >&2; exit 1; }
+programs=(python3 systemctl systemd-run sudo pkcheck)
 if [[ -f $ROOT/Cargo.toml ]]; then
     programs+=(cargo go)
 else
@@ -26,17 +35,24 @@ fi
 for program in "${programs[@]}"; do
     command -v "$program" >/dev/null || { echo "缺少 $program" >&2; exit 1; }
 done
-[[ -e $REFERENCE ]] || { echo "找不到参考配置 $REFERENCE" >&2; exit 1; }
-[[ -f $QTMCP_CONFIG_PATH ]] || { echo "找不到 qtmcp 配置 $QTMCP_CONFIG_PATH" >&2; exit 1; }
-codex login status
-
 umask 077
-mkdir -p "$CONFIG_DIR/bin" "$CODEX_DIR"
-chmod 700 "$CONFIG_DIR" "$CONFIG_DIR/bin"
 
-SETUP_REFERENCE=$REFERENCE SETUP_CONFIG=$CONFIG_DIR SETUP_CODEX=$CODEX_DIR \
-SETUP_QTMCP=$QTMCP_CONFIG_PATH SETUP_CODEX_BIN=$(command -v codex) \
-python3 - <<'PY'
+# 已有部署可能通过 SSH 包装程序调用 Codex。升级时沿用配置中的入口和远端环境。
+if [[ -f $CONFIG_DIR/config.toml && -f $CONFIG_DIR/ai-bot.env ]]; then
+    echo "复用 $CONFIG_DIR/config.toml 和 ai-bot.env"
+else
+    for program in codex qtmcp; do
+        command -v "$program" >/dev/null || { echo "缺少 $program" >&2; exit 1; }
+    done
+    [[ -e $REFERENCE ]] || { echo "找不到参考配置 $REFERENCE" >&2; exit 1; }
+    [[ -f $QTMCP_CONFIG_PATH ]] || { echo "找不到 qtmcp 配置 $QTMCP_CONFIG_PATH" >&2; exit 1; }
+    codex login status
+    mkdir -p "$CONFIG_DIR" "$CODEX_DIR"
+    chmod 700 "$CONFIG_DIR"
+
+    SETUP_REFERENCE=$REFERENCE SETUP_CONFIG=$CONFIG_DIR SETUP_CODEX=$CODEX_DIR \
+    SETUP_QTMCP=$QTMCP_CONFIG_PATH SETUP_CODEX_BIN=$(command -v codex) \
+    python3 - <<'PY'
 import json
 import os
 import pathlib
@@ -112,7 +128,10 @@ if not profile.exists():
 
 print(f'配置：{config}\nCodex profile：{profile}')
 PY
+fi
 
+mkdir -p "$CONFIG_DIR/bin"
+chmod 700 "$CONFIG_DIR/bin"
 if [[ -f $ROOT/Cargo.toml ]]; then
     (cd "$ROOT/tools/feishu-go-ws" && go build -trimpath -o "$CONFIG_DIR/bin/feishu-go-ws.new" .)
     chmod 0755 "$CONFIG_DIR/bin/feishu-go-ws.new"

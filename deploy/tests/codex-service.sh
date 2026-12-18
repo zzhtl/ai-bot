@@ -97,25 +97,45 @@ FRAGMENT=$unit run
 if grep -Eq ' --user |sudo systemctl restart' "$LOG"; then fail "仍需用户服务或 sudo 重启"; fi
 grep -Fxq 'systemctl restart ai-bot' "$LOG"
 
-# 解压包里没有源码。升级时复用已有配置，不触发 cargo 或 go。
+# 升级已有 SSH 配置时，部署机不需要安装 codex、qtmcp 或编译工具。
 release=$sandbox/release
 mkdir -p "$release/deploy"
 cp "$here/setup-codex.sh" "$release/deploy/"
 install -m 0755 "$sandbox/install.sh" "$release/deploy/install-codex-service.sh"
 export CODEX_HOME=$HOME/.codex QTMCP_CONFIG=$HOME/qtmcp.toml
-touch "$QTMCP_CONFIG"
-for cmd in codex qtmcp; do ln -s /bin/true "$sandbox/bin/$cmd"; done
 for cmd in cargo go; do ln -s /bin/false "$sandbox/bin/$cmd"; done
 for binary in ai-bot feishu-go-ws; do
     printf '#!/bin/sh\n[ "$1" = --version ] && echo "%s test"\n' "$binary" > "$release/$binary"
     chmod +x "$release/$binary"
 done
-printf '[storage]\ndata_dir = "%s/data"\n' "$HOME" >> "$config/config.toml"
+printf '[agent.codex]\nprogram = "%s/bin/codex-ssh"\n[storage]\ndata_dir = "%s/data"\n' "$HOME" "$HOME" >> "$config/config.toml"
 cp "$config/config.toml" "$sandbox/original.toml"
-FRAGMENT=$unit "$release/deploy/setup-codex.sh"
+: > "$LOG"
+FRAGMENT=$unit "$release/deploy/setup-codex.sh" --help > "$sandbox/help"
+[[ ! -s $LOG ]] || fail "查看帮助触发了部署"
+grep -Fq 'systemctl restart ai-bot' "$sandbox/help"
+if FRAGMENT=$unit "$release/deploy/setup-codex.sh" --unknown; then fail "接受未知参数"; fi
+[[ ! -s $LOG ]] || fail "无效参数触发了部署"
+PATH="$sandbox/bin:/usr/bin:/bin" FRAGMENT=$unit "$release/deploy/setup-codex.sh"
 cmp "$config/config.toml" "$sandbox/original.toml"
 grep -Fxq 'FEISHU_APP_SECRET=fake' "$config/ai-bot.env"
+[[ ! -e $CODEX_HOME ]] || fail "升级时创建了本机 Codex 配置"
+grep -Fxq 'systemctl restart ai-bot' "$LOG"
 for binary in ai-bot feishu-go-ws; do
     cmp "$release/$binary" "$config/bin/$binary"
     test -x "$config/bin/$binary"
 done
+
+# 首次部署仍会使用本机 CLI 生成配置和 profile。
+export HOME=$sandbox/new-home
+export CODEX_HOME=$HOME/.codex
+mkdir -p "$HOME"
+touch "$QTMCP_CONFIG"
+for cmd in codex qtmcp; do ln -s /bin/true "$sandbox/bin/$cmd"; done
+printf '[feishu]\napp_id = "cli_test"\n[access]\nallowed_open_ids = ["ou_test"]\n' > "$HOME/reference.toml"
+echo 'FEISHU_APP_SECRET=fake' > "$HOME/ai-bot.env"
+: > "$LOG"
+FRAGMENT=$unit "$release/deploy/setup-codex.sh" "$HOME/reference.toml" --no-start
+grep -Fxq "program = \"$sandbox/bin/codex\"" "$HOME/config/ai-bot/config.toml"
+test -f "$CODEX_HOME/ai-bot.config.toml"
+if grep -Fq 'systemctl restart ai-bot' "$LOG"; then fail "忽略 --no-start"; fi

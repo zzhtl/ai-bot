@@ -18,7 +18,7 @@
 
 ## 下载与校验
 
-在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.0`。
+在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.1`。
 
 ```bash
 base=https://github.com/zzhtl/ai-bot/releases/latest/download
@@ -49,7 +49,7 @@ curl -fSLO "$base/$archive" &&
 
 发布正式版时，先确认 `main` 的 CI 成功，再为该提交推送与程序版本一致的 `vX.Y.Z` 标签。[发布流程](https://github.com/zzhtl/ai-bot/actions/workflows/release.yml) 复用同一提交的 CI 制品，核对提交号、版本和 SHA-256 后上传压缩包及校验文件。普通分支推送不会创建 Release。
 
-## 本机 Codex 部署
+## Codex 部署
 
 日常重启只需用部署账号执行一条命令。
 
@@ -57,7 +57,23 @@ curl -fSLO "$base/$archive" &&
 systemctl restart ai-bot
 ```
 
-**已有用户级部署只需迁移一次。** 在部署机上用原账号进入解压目录或新版项目目录，执行以下命令。它直接复用 `~/config/ai-bot` 下的程序、配置和密钥，旧程序无需支持 `--restart`。
+### 替换旧程序并重启
+
+用原部署账号进入新包解压目录。确认 `~/config/ai-bot/config.toml` 和 `ai-bot.env` 都在，等当前任务完成后执行。脚本会替换两个程序、迁移旧用户级服务并自动重启一次。
+
+```bash
+dir="$HOME/config/ai-bot"
+backup="$dir/bin.bak-$(date +%Y%m%d-%H%M%S)"
+cp -a "$dir/bin" "$backup" &&
+  ./deploy/setup-codex.sh &&
+  "$dir/bin/ai-bot" --version &&
+  "$dir/bin/ai-bot" --help &&
+  systemctl --no-pager status ai-bot
+```
+
+从 `v0.1.1` 起，已有配置和密钥的升级会沿用 `agent.codex.program`，跳过本机 `codex`、`qtmcp` 查找及 profile 生成。原先使用 SSH 包装脚本的部署可继续使用该路径。服务自检仍会通过配置的程序执行 `--version` 和 `login status`。如需回退程序，可用旧版发布包重新执行升级，或将备份中的程序恢复到 `bin/` 后重启。
+
+**只迁移服务管理方式**时才单独执行以下命令。它保留旧二进制，因此也会保留原来的 `--help` 输出。
 
 ```bash
 deploy/install-codex-service.sh
@@ -73,7 +89,7 @@ deploy/install-codex-service.sh
 
 从旧名称 `ai-boot` 升级时，先停止并禁用旧服务，再将配置、数据目录和 Codex profile 改名为 `ai-bot`，更新配置中的路径及 profile。数据库 `ai-boot.db` 和存在的 `-wal`、`-shm` 文件也须一起改为 `ai-bot.db`；迁移原数据后再启动，避免创建空数据库。历史附件路径可用旧数据目录到新目录的符号链接保留。旧 Jira 写回标记仍参与查重。
 
-部署机需要 systemd、sudo、polkit、Python 3.11+、已登录的 Codex 和可用的 qtmcp。首次部署可复制 `config.codex.example.toml` 作为参考配置，填写飞书 App ID、白名单及链接域名，在同目录的 `ai-bot.env` 中设置 `FEISHU_APP_SECRET`。用普通账号运行脚本，并将参数替换为参考配置的实际路径。
+安装服务需要 systemd、sudo、polkit 和 Python 3.11+。首次生成本机配置还需要已登录的 Codex 和可用的 qtmcp。可复制 `config.codex.example.toml` 作为参考配置，填写飞书 App ID、白名单及链接域名，在同目录的 `ai-bot.env` 中设置 `FEISHU_APP_SECRET`。用普通账号运行脚本，并将参数替换为参考配置的实际路径。
 
 ```bash
 ./deploy/setup-codex.sh /path/to/config.toml
