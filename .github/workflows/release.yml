@@ -1,0 +1,57 @@
+name: Publish Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCHIVE: ai-bot-linux-x86_64.tar.gz
+    steps:
+      - name: Download the successful main build for this tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          run_id=$(gh api "$runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "::error::No successful main CI build for $GITHUB_SHA. Complete CI and re-run this job."
+            exit 1
+          fi
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "ai-bot-linux-x86_64-$GITHUB_SHA"
+          echo "BUILD_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id" >> "$GITHUB_ENV"
+
+      - name: Check version, commit and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sha256sum "$ARCHIVE")" = "$(cat "$ARCHIVE.sha256")"
+          tar -xOf "$ARCHIVE" BUILD_INFO > BUILD_INFO
+          grep -Fx "commit=$GITHUB_SHA" BUILD_INFO
+          grep -Fx "ai-bot ${GITHUB_REF_NAME#v}" BUILD_INFO
+
+      - name: Publish the verified archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "Linux x86_64 预编译包，包含 ai-bot、飞书长连接程序、部署脚本、示例配置和 README。"
+            echo
+            echo "下载下方的 .tar.gz 和 .sha256 文件，在同一目录执行校验。"
+            echo
+            echo "    sha256sum -c $ARCHIVE.sha256"
+            echo
+            echo "[部署说明]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md) · [CI 构建]($BUILD_URL)"
+            echo
+            cat BUILD_INFO "$ARCHIVE.sha256" | sed 's/^/    /'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ai-bot $GITHUB_REF_NAME" --notes-file notes.md

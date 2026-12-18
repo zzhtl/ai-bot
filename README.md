@@ -1,5 +1,7 @@
 # ai-bot
 
+[下载 Linux x86_64 发布包](https://github.com/zzhtl/ai-bot/releases/latest/download/ai-bot-linux-x86_64.tar.gz) · [SHA-256 校验文件](https://github.com/zzhtl/ai-bot/releases/latest/download/ai-bot-linux-x86_64.tar.gz.sha256) · [全部版本](https://github.com/zzhtl/ai-bot/releases)
+
 飞书里的问题排查机器人。通过飞书长连接收消息，在本机调起 Codex 或 Claude Code 分析，经 qtmcp 查阅和操作 Jira / Confluence / GitLab / Jenkins，把结论渲染成卡片回复到飞书。
 
 ```
@@ -14,32 +16,22 @@
 - **联网和命令行**：Codex profile 显式启用 `web_search = "live"`，使用原生 Web 搜索和网页读取；原始网页、文件下载可通过 shell 的 curl / Python 获取。shell 沿用本机 Codex 权限及服务用户的 PATH，可执行命令、读写任务文件和运行工具链。Claude 对应使用 WebSearch、WebFetch、Bash。公开仓库可 clone 到会话工作目录后检索；需要在提问人现场执行的命令仍作为回复给出。
 - **工程任务**：明确要求时按项目版本执行创建分支、修改验证、提交 MR、打包、部署与验收。`qt_program` 按需加载工程规则，MR 遵循 `qt-merge-request`；版本基线、提交、构建制品与运行版本逐项核对，任务记录保存在会话 `context/tasks/` 中，续接前查询远端结果以避免重复操作。各阶段只执行当前任务已授权的范围。
 
-## 下载 CI Release 包
+## 下载与校验
 
-[打开 GitHub Actions](https://github.com/zzhtl/ai-bot/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) 选择目标提交对应的成功构建。在运行页面底部的 **Artifacts** 中下载 `ai-bot-linux-x86_64-<完整提交号>`，解压外层 ZIP。下载需要[登录 GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。
-
-推送到 `main` 或在 Actions 里选 `main` 执行 **Run workflow** 都会触发打包。CI 在检查和测试通过后编译 Linux x86_64 Release，验证 systemd 启停和重启，再解压核对两个程序及 SHA-256。运行摘要中可查看提交号、程序版本和压缩包校验值。
-
-也可以在已登录的 GitHub CLI 中下载 `main` 最近一次成功构建。以下命令在当前目录创建独立的下载目录。
+在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.0`。
 
 ```bash
-repo=zzhtl/ai-bot
-read -r run_id sha < <(gh run list -R "$repo" --workflow ci.yml --branch main \
-  --status success --limit 1 --json databaseId,headSha --jq '.[0] | [.databaseId, .headSha] | @tsv')
-gh run download "$run_id" -R "$repo" -n "ai-bot-linux-x86_64-$sha" -D "release-$run_id"
-cd "release-$run_id"
-```
-
-在包含 `.tar.gz` 和 `.sha256` 的目录中执行校验和解压。请使用空目录，避免混入其他版本的文件。
-
-```bash
-sha256sum -c ai-bot-linux-x86_64.tar.gz.sha256 &&
+base=https://github.com/zzhtl/ai-bot/releases/latest/download
+archive=ai-bot-linux-x86_64.tar.gz
+curl -fSLO "$base/$archive" &&
+  curl -fSLO "$base/$archive.sha256" &&
+  sha256sum -c "$archive.sha256" &&
   mkdir ai-bot-release &&
-  tar -xzf ai-bot-linux-x86_64.tar.gz -C ai-bot-release &&
-  cd ai-bot-release
-cat BUILD_INFO
-./ai-bot --version
-./feishu-go-ws --version
+  tar -xzf "$archive" -C ai-bot-release &&
+  cd ai-bot-release &&
+  cat BUILD_INFO &&
+  ./ai-bot --version &&
+  ./feishu-go-ws --version
 ```
 
 包内含主程序、飞书长连接程序、`deploy/` 脚本、配置示例及本说明。核对 `BUILD_INFO` 中的提交号后，按部署场景选择命令。使用预编译包无需安装 Rust 或 Go。
@@ -50,6 +42,12 @@ cat BUILD_INFO
 | 保留现有程序，只迁移 Codex 用户级服务 | `./deploy/install-codex-service.sh` |
 | 首次部署 Codex，已准备飞书参考配置与密钥 | `./deploy/setup-codex.sh /path/to/config.toml` |
 | 使用 Claude 后端 | `./deploy/setup.sh --binary "$PWD/ai-bot"` |
+
+### CI 构建与正式发布
+
+每次推送到 `main` 或在 [CI](https://github.com/zzhtl/ai-bot/actions/workflows/ci.yml) 中选择 `main` 执行 **Run workflow**，都会触发测试和打包。CI 验证 systemd 启停与重启、解压后的程序和 SHA-256。需要某次提交的构建时，登录 GitHub，在成功运行的 **Artifacts** 中下载 `ai-bot-linux-x86_64-<完整提交号>` 并解压外层 ZIP。
+
+发布正式版时，先确认 `main` 的 CI 成功，再为该提交推送与程序版本一致的 `vX.Y.Z` 标签。[发布流程](https://github.com/zzhtl/ai-bot/actions/workflows/release.yml) 复用同一提交的 CI 制品，核对提交号、版本和 SHA-256 后上传压缩包及校验文件。普通分支推送不会创建 Release。
 
 ## 本机 Codex 部署
 
