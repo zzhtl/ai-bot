@@ -126,6 +126,37 @@ for binary in ai-bot feishu-go-ws; do
     test -x "$config/bin/$binary"
 done
 
+# 用本地发布包模拟从 GitHub 一键升级，校验失败时不能替换程序或重启。
+archive=ai-bot-linux-x86_64.tar.gz
+tar -czf "$sandbox/$archive" -C "$release" ai-bot feishu-go-ws deploy
+cat > "$sandbox/bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+url=${!#}
+[[ $url == https://github.com/zzhtl/ai-bot/releases/latest/download/* ]]
+cp "${LOG%/*}/${url##*/}" .
+SH
+chmod +x "$sandbox/bin/curl"
+echo old > "$config/bin/ai-bot"
+: > "$LOG"
+bash "$here/upgrade.sh" --help
+if HOME=$sandbox/empty bash "$here/upgrade.sh"; then fail "误触发首次安装"; fi
+echo invalid > "$sandbox/$archive.sha256"
+if bash "$here/upgrade.sh"; then fail "接受校验失败的发布包"; fi
+grep -Fxq old "$config/bin/ai-bot"
+[[ ! -s $LOG ]] || fail "校验失败时切换了服务"
+(cd "$sandbox" && sha256sum "$archive" > "$archive.sha256")
+printf '[agent]\nbackend = "claude"\n' > "$config/config.toml"
+if bash "$here/upgrade.sh"; then fail "升级了其他后端"; fi
+grep -Fxq old "$config/bin/ai-bot"
+cp "$sandbox/original.toml" "$config/config.toml"
+PATH="$sandbox/bin:/usr/bin:/bin" FRAGMENT=$unit bash < "$here/upgrade.sh"
+grep -Fxq old "$config"/bin.bak-*/ai-bot
+cmp "$config/bin/ai-bot" "$release/ai-bot"
+cmp "$config/config.toml" "$sandbox/original.toml"
+grep -Fxq 'FEISHU_APP_SECRET=fake' "$config/ai-bot.env"
+[[ $(grep -Fxc 'systemctl restart ai-bot' "$LOG") == 1 ]] || fail "升级应只重启一次"
+
 # 首次部署仍会使用本机 CLI 生成配置和 profile。
 export HOME=$sandbox/new-home
 export CODEX_HOME=$HOME/.codex

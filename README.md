@@ -16,7 +16,17 @@
 - **联网和命令行**：Codex profile 显式启用 `web_search = "live"`，使用原生 Web 搜索和网页读取；原始网页、文件下载可通过 shell 的 curl / Python 获取。shell 沿用本机 Codex 权限及服务用户的 PATH，可执行命令、读写任务文件和运行工具链。Claude 对应使用 WebSearch、WebFetch、Bash。公开仓库可 clone 到会话工作目录后检索；需要在提问人现场执行的命令仍作为回复给出。
 - **工程任务**：明确要求时按项目版本执行创建分支、修改验证、提交 MR、打包、部署与验收。`qt_program` 按需加载工程规则，MR 遵循 `qt-merge-request`；版本基线、提交、构建制品与运行版本逐项核对，任务记录保存在会话 `context/tasks/` 中，续接前查询远端结果以避免重复操作。各阶段只执行当前任务已授权的范围。
 
-## 下载与校验
+## 一键升级并重启
+
+已有 Codex 部署（含 SSH 调用）在 Linux x86_64 上用原部署账号执行这一行即可。请等当前任务完成后再升级，脚本会按需调用 sudo。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zzhtl/ai-bot/main/deploy/upgrade.sh | bash
+```
+
+[升级脚本](deploy/upgrade.sh)自动下载最新正式版并校验 SHA-256，将旧程序备份到 `~/config/ai-bot/bin.bak-*`，沿用原配置和密钥，迁移旧用户级服务并重启一次。日常重启只需 `systemctl restart ai-bot`。
+
+## 手动下载与校验
 
 在 Linux x86_64 部署机上，用普通账号在空目录中执行以下命令，从 [GitHub Releases](https://github.com/zzhtl/ai-bot/releases/latest) 下载最新正式版。要固定版本，可将 `releases/latest/download` 换成 `releases/download/v0.1.1`。
 
@@ -59,17 +69,7 @@ systemctl restart ai-bot
 
 ### 替换旧程序并重启
 
-用原部署账号进入新包解压目录。确认 `~/config/ai-bot/config.toml` 和 `ai-bot.env` 都在，等当前任务完成后执行。脚本会替换两个程序、迁移旧用户级服务并自动重启一次。
-
-```bash
-dir="$HOME/config/ai-bot"
-backup="$dir/bin.bak-$(date +%Y%m%d-%H%M%S)"
-cp -a "$dir/bin" "$backup" &&
-  ./deploy/setup-codex.sh &&
-  "$dir/bin/ai-bot" --version &&
-  "$dir/bin/ai-bot" --help &&
-  systemctl --no-pager status ai-bot
-```
+推荐使用[一键升级脚本](#一键升级并重启)。如果已经手动解压了发布包，可自行备份 `~/config/ai-bot/bin` 后在解压目录执行 `./deploy/setup-codex.sh`。两种方式都需要原有的 `~/config/ai-bot/config.toml` 和 `ai-bot.env`。
 
 从 `v0.1.1` 起，已有配置和密钥的升级会沿用 `agent.codex.program`，跳过本机 `codex`、`qtmcp` 查找及 profile 生成。原先使用 SSH 包装脚本的部署可继续使用该路径。服务自检仍会通过配置的程序执行 `--version` 和 `login status`。如需回退程序，可用旧版发布包重新执行升级，或将备份中的程序恢复到 `bin/` 后重启。
 
