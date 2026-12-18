@@ -24,7 +24,7 @@ program = "/home/someone/.local/bin/codex"
 # profile 显式启用 web_search = "live"；skills、插件、rules、MCP、OTEL 和 shell 权限沿用本机。
 profile = "ai-bot"
 # 默认传递 SSH agent、Git、Java/Go/Rust、Kubernetes/Docker 与代理环境设置。
-# systemd 服务从用户 manager、unit 或 ai-bot.env 获取这些值；不自动传递其他密钥变量。
+# 系统服务从 systemd.env 和 ai-bot.env 获取这些值，后者优先。
 
 [agent.hook]
 # 表格解析子进程也使用这个 ai-bot 路径；Codex 不调用 Claude 的 hook。

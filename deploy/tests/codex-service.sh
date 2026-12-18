@@ -71,6 +71,7 @@ grep -Fxq 'systemctl --user stop ai-bot.service' "$LOG"
 grep -Fxq 'systemctl --user disable ai-bot.service' "$LOG"
 grep -Fxq 'sudo systemctl enable ai-bot.service' "$LOG"
 grep -Fxq 'systemctl restart ai-bot' "$LOG"
+
 # 用 JavaScript 引擎加载生成的规则，验证授权范围。
 echo 'let check; const polkit = { Result: { YES: "yes" }, addRule: fn => check = fn };' > "$sandbox/check.js"
 cat "$rule" >> "$sandbox/check.js"
@@ -95,3 +96,26 @@ command -v node >/dev/null || js=gjs
 FRAGMENT=$unit run
 if grep -Eq ' --user |sudo systemctl restart' "$LOG"; then fail "仍需用户服务或 sudo 重启"; fi
 grep -Fxq 'systemctl restart ai-bot' "$LOG"
+
+# 解压包里没有源码。升级时复用已有配置，不触发 cargo 或 go。
+release=$sandbox/release
+mkdir -p "$release/deploy"
+cp "$here/setup-codex.sh" "$release/deploy/"
+install -m 0755 "$sandbox/install.sh" "$release/deploy/install-codex-service.sh"
+export CODEX_HOME=$HOME/.codex QTMCP_CONFIG=$HOME/qtmcp.toml
+touch "$QTMCP_CONFIG"
+for cmd in codex qtmcp; do ln -s /bin/true "$sandbox/bin/$cmd"; done
+for cmd in cargo go; do ln -s /bin/false "$sandbox/bin/$cmd"; done
+for binary in ai-bot feishu-go-ws; do
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo "%s test"\n' "$binary" > "$release/$binary"
+    chmod +x "$release/$binary"
+done
+printf '[storage]\ndata_dir = "%s/data"\n' "$HOME" >> "$config/config.toml"
+cp "$config/config.toml" "$sandbox/original.toml"
+FRAGMENT=$unit "$release/deploy/setup-codex.sh"
+cmp "$config/config.toml" "$sandbox/original.toml"
+grep -Fxq 'FEISHU_APP_SECRET=fake' "$config/ai-bot.env"
+for binary in ai-bot feishu-go-ws; do
+    cmp "$release/$binary" "$config/bin/$binary"
+    test -x "$config/bin/$binary"
+done

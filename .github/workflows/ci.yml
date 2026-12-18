@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -40,7 +41,7 @@ jobs:
             | grep -v '^crates/ai-bot/src/main.rs:'
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: rust
     runs-on: ubuntu-latest
     steps:
@@ -69,13 +70,41 @@ jobs:
           test "$before" != "$after"
           target/release/ai-bot --stop
           test "$(systemctl show -p ActiveState --value ai-bot)" = inactive
-      - name: Package Linux x86_64 binaries
+      - name: Package Linux x86_64 release
         run: |
-          tar -C target/release -czf ai-bot-linux-x86_64.tar.gz ai-bot feishu-go-ws
-          sha256sum ai-bot-linux-x86_64.tar.gz | tee ai-bot-linux-x86_64.tar.gz.sha256
+          test "$(uname -m)" = x86_64
+          {
+            echo "commit=$GITHUB_SHA"
+            target/release/ai-bot --version
+            target/release/feishu-go-ws --version
+          } > "$RUNNER_TEMP/BUILD_INFO"
+          archive=ai-bot-linux-x86_64.tar.gz
+          tar -czf "$archive" README.md config.codex.example.toml config.example.toml \
+            deploy/setup-codex.sh deploy/install-codex-service.sh \
+            deploy/setup.sh deploy/install.sh deploy/doctor.sh deploy/ai-bot.service \
+            -C "$RUNNER_TEMP" BUILD_INFO -C "$GITHUB_WORKSPACE/target/release" ai-bot feishu-go-ws
+          sha256sum "$archive" | tee "$archive.sha256"
+      - name: Verify release archive and checksum
+        run: |
+          archive=ai-bot-linux-x86_64.tar.gz
+          sha256sum --check "$archive.sha256"
+          unpacked=$(mktemp -d)
+          tar -xzf "$archive" -C "$unpacked"
+          grep -Fx "commit=$GITHUB_SHA" "$unpacked/BUILD_INFO"
+          for binary in ai-bot feishu-go-ws; do
+            cmp "target/release/$binary" "$unpacked/$binary"
+            "$unpacked/$binary" --version
+          done
+          for script in "$unpacked"/deploy/*.sh; do
+            test -x "$script"
+            bash -n "$script"
+          done
+          echo "::notice title=Release SHA-256::$(cat "$archive.sha256")"
+          cat "$unpacked/BUILD_INFO" "$archive.sha256" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: ai-bot-linux-x86_64-${{ github.sha }}
+          compression-level: 0
           path: |
             ai-bot-linux-x86_64.tar.gz
             ai-bot-linux-x86_64.tar.gz.sha256

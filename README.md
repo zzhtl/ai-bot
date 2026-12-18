@@ -14,6 +14,43 @@
 - **联网和命令行**：Codex profile 显式启用 `web_search = "live"`，使用原生 Web 搜索和网页读取；原始网页、文件下载可通过 shell 的 curl / Python 获取。shell 沿用本机 Codex 权限及服务用户的 PATH，可执行命令、读写任务文件和运行工具链。Claude 对应使用 WebSearch、WebFetch、Bash。公开仓库可 clone 到会话工作目录后检索；需要在提问人现场执行的命令仍作为回复给出。
 - **工程任务**：明确要求时按项目版本执行创建分支、修改验证、提交 MR、打包、部署与验收。`qt_program` 按需加载工程规则，MR 遵循 `qt-merge-request`；版本基线、提交、构建制品与运行版本逐项核对，任务记录保存在会话 `context/tasks/` 中，续接前查询远端结果以避免重复操作。各阶段只执行当前任务已授权的范围。
 
+## 下载 CI Release 包
+
+[打开 GitHub Actions](https://github.com/zzhtl/ai-bot/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) 选择目标提交对应的成功构建。在运行页面底部的 **Artifacts** 中下载 `ai-bot-linux-x86_64-<完整提交号>`，解压外层 ZIP。下载需要[登录 GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。
+
+推送到 `main` 或在 Actions 里选 `main` 执行 **Run workflow** 都会触发打包。CI 在检查和测试通过后编译 Linux x86_64 Release，验证 systemd 启停和重启，再解压核对两个程序及 SHA-256。运行摘要中可查看提交号、程序版本和压缩包校验值。
+
+也可以在已登录的 GitHub CLI 中下载 `main` 最近一次成功构建。以下命令在当前目录创建独立的下载目录。
+
+```bash
+repo=zzhtl/ai-bot
+read -r run_id sha < <(gh run list -R "$repo" --workflow ci.yml --branch main \
+  --status success --limit 1 --json databaseId,headSha --jq '.[0] | [.databaseId, .headSha] | @tsv')
+gh run download "$run_id" -R "$repo" -n "ai-bot-linux-x86_64-$sha" -D "release-$run_id"
+cd "release-$run_id"
+```
+
+在包含 `.tar.gz` 和 `.sha256` 的目录中执行校验和解压。请使用空目录，避免混入其他版本的文件。
+
+```bash
+sha256sum -c ai-bot-linux-x86_64.tar.gz.sha256 &&
+  mkdir ai-bot-release &&
+  tar -xzf ai-bot-linux-x86_64.tar.gz -C ai-bot-release &&
+  cd ai-bot-release
+cat BUILD_INFO
+./ai-bot --version
+./feishu-go-ws --version
+```
+
+包内含主程序、飞书长连接程序、`deploy/` 脚本、配置示例及本说明。核对 `BUILD_INFO` 中的提交号后，按部署场景选择命令。使用预编译包无需安装 Rust 或 Go。
+
+| 部署场景 | 在解压目录中执行 |
+| --- | --- |
+| 已有 Codex 部署，升级程序并重启 | `./deploy/setup-codex.sh` |
+| 保留现有程序，只迁移 Codex 用户级服务 | `./deploy/install-codex-service.sh` |
+| 首次部署 Codex，已准备飞书参考配置与密钥 | `./deploy/setup-codex.sh /path/to/config.toml` |
+| 使用 Claude 后端 | `./deploy/setup.sh --binary "$PWD/ai-bot"` |
+
 ## 本机 Codex 部署
 
 日常重启只需用部署账号执行一条命令。
@@ -22,7 +59,7 @@
 systemctl restart ai-bot
 ```
 
-**已有用户级部署只需迁移一次。** 在部署机上用原账号进入新版项目目录，执行以下命令。它直接复用 `~/config/ai-bot` 下的程序、配置和密钥，旧程序无需支持 `--restart`。
+**已有用户级部署只需迁移一次。** 在部署机上用原账号进入解压目录或新版项目目录，执行以下命令。它直接复用 `~/config/ai-bot` 下的程序、配置和密钥，旧程序无需支持 `--restart`。
 
 ```bash
 deploy/install-codex-service.sh
@@ -38,10 +75,10 @@ deploy/install-codex-service.sh
 
 从旧名称 `ai-boot` 升级时，先停止并禁用旧服务，再将配置、数据目录和 Codex profile 改名为 `ai-bot`，更新配置中的路径及 profile。数据库 `ai-boot.db` 和存在的 `-wal`、`-shm` 文件也须一起改为 `ai-bot.db`；迁移原数据后再启动，避免创建空数据库。历史附件路径可用旧数据目录到新目录的符号链接保留。旧 Jira 写回标记仍参与查重。
 
-配置好飞书应用、登录 Codex 并确认 qtmcp 可用后，用普通账号运行部署脚本。
+部署机需要 systemd、sudo、polkit、Python 3.11+、已登录的 Codex 和可用的 qtmcp。首次部署可复制 `config.codex.example.toml` 作为参考配置，填写飞书 App ID、白名单及链接域名，在同目录的 `ai-bot.env` 中设置 `FEISHU_APP_SECRET`。用普通账号运行脚本，并将参数替换为参考配置的实际路径。
 
 ```bash
-deploy/setup-codex.sh /home/qingteng/qt/ai-bot/config.toml
+./deploy/setup-codex.sh /path/to/config.toml
 ```
 
 参考配置提供飞书 App ID、白名单、上下文和卡片设置；也兼容目录中的 `dev.toml`。密钥用同目录的 `ai-bot.env` / `dev.env`，或填入 `~/config/ai-bot/ai-bot.env` 的 `FEISHU_APP_SECRET`。脚本生成 `~/config/ai-bot/config.toml`、`ai-bot.env` 和 `bin/ai-bot`，调用上述脚本安装并启动系统级服务；已有配置、密钥和 profile 保留。qtmcp 配置默认使用 `~/.config/qtmcp/config.toml`，可通过 `QTMCP_CONFIG` 指定。完整字段见 `config.codex.example.toml`。Codex 不支持 `budget_usd`，用 `timeout_secs` 限制单轮执行时间；Codex 示例及未指定超时的新部署预留 7200 秒（2 小时），参考配置或已有配置中的超时保留。停止或超时只停止本地 Agent，已触发的远端任务需按具体 ID 查询，不能假定同时停止。
@@ -52,7 +89,7 @@ Codex 的进度、答案和失败卡片将模型、推理强度下拉框和「�
 
 切换后通过提示显示已保存的模型和强度；卡片上的「本轮」仍保留该轮执行时的配置。模型和推理强度都按聊天保存，清空上下文、新建会话或模型目录过期后仍沿用；服务重启时若模型目录已过期，则恢复服务默认模型和强度。尚未开始的排队任务、下一轮追问、续接、重试和闭环方案使用新设置，正在执行的一轮不会中途切换。要立即重新分析，先切换，再「停止 → 重试」；已经成功的答案可在输入框追问「请用当前配置重新分析」。点击「恢复默认模型和强度」恢复该聊天的默认模型和强度。
 
-部署脚本还会构建并安装官方 Go SDK 长连接程序 `bin/feishu-go-ws`（SDK v3.12.0，需要 Go 1.24+）。`feishu.go_sdk_program` 指向它时，ai-bot 自动拉起 SDK，通过进程管道接收消息、处理卡片回调并返回 ACK，停止服务时 SDK 一起退出。应用用 App ID 和 App Secret 鉴权；长连接建立后，在飞书开发者后台登录并保存“使用长连接接收事件”订阅方式，添加 `im.message.receive_v1` 和回调 `card.action.trigger`。SDK 本身不需要用户扫码登录。未配置 `go_sdk_program` 时继续使用内置长连接客户端。
+部署脚本会安装飞书长连接程序 `bin/feishu-go-ws`（官方 Go SDK v3.12.0）。在源码仓库运行时，会用项目固定的 Rust 工具链和 Go 1.24+ 编译两个程序。`feishu.go_sdk_program` 指向它时，ai-bot 自动拉起 SDK，通过进程管道接收消息、处理卡片回调并返回 ACK，停止服务时 SDK 一起退出。应用用 App ID 和 App Secret 鉴权；长连接建立后，在飞书开发者后台登录并保存“使用长连接接收事件”订阅方式，添加 `im.message.receive_v1` 和回调 `card.action.trigger`。SDK 本身不需要用户扫码登录。未配置 `go_sdk_program` 时继续使用内置长连接客户端。
 
 `~/.codex/ai-bot.config.toml`（设置了 `CODEX_HOME` 时在该目录下）叠加在本机 `config.toml` 上，也可以直接用于 `codex -p ai-bot`。新 profile 配置模型、实时 Web 搜索和必要的 qtmcp 审批设置，其余能力与终端一致；不再使用 `--ignore-user-config`、`--ignore-rules` 或临时 `CODEX_HOME`。飞书聊天各自绑定独立的 Codex 会话 ID，续接始终指定 ID，不使用 `--last`。Codex 历史保存在本机共享存储，由 Codex 管理；ai-bot 清空上下文后创建新的会话，不删除本机共享历史。旧版隔离会话续接失败时自动用已保存的前情恢复；旧隔离目录仍参与 ai-bot 清理。
 
@@ -65,7 +102,7 @@ systemctl status ai-bot
 journalctl -u ai-bot -f
 ```
 
-升级时重跑 `deploy/setup-codex.sh`。在参考配置路径后加 `--no-start` 可只安装和自检，保留当前服务的运行状态。准备切换时运行 `deploy/install-codex-service.sh`。以下 `deploy/setup.sh`、`/etc/ai-bot` 和 Claude hook 的部署说明适用于 Claude 后端。
+升级时在新包目录执行 `./deploy/setup-codex.sh`，脚本自动复用 `~/config/ai-bot/config.toml` 和密钥。在参考配置路径后加 `--no-start` 可只安装和自检，保留当前服务的运行状态。准备切换时运行 `deploy/install-codex-service.sh`。以下 `deploy/setup.sh`、`/etc/ai-bot` 和 Claude hook 的部署说明适用于 Claude 后端。
 
 ## 工作方式
 
@@ -137,12 +174,12 @@ journalctl -u ai-bot -f
 
 6. **发布版本**：应用发布 → 版本管理与发布，创建版本，可用范围要包含会用机器人的人，然后申请发布。能力、事件、权限改过之后都要发布新版本才生效。要在群里用，还得把机器人拉进群。
 
-## 一键部署
+## Claude 一键部署
 
 用已登录 `claude` 的普通用户，在仓库目录里运行：
 
 ```bash
-git clone <仓库地址> ai-bot && cd ai-bot
+git clone https://github.com/zzhtl/ai-bot.git && cd ai-bot
 deploy/setup.sh
 ```
 

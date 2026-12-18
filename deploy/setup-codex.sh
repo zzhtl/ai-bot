@@ -9,10 +9,21 @@ CONFIG_DIR=$HOME/config/ai-bot
 CODEX_DIR=${CODEX_HOME:-$HOME/.codex}
 QTMCP_CONFIG_PATH=${QTMCP_CONFIG:-$HOME/.config/qtmcp/config.toml}
 START=${2:-}
+if [[ $# == 0 && -f $CONFIG_DIR/config.toml ]]; then
+    REFERENCE=$CONFIG_DIR/config.toml
+fi
 
 [[ $START == "" || $START == --no-start ]] || { echo "用法：setup-codex.sh [飞书参考配置目录] [--no-start]" >&2; exit 1; }
 [[ $EUID -ne 0 ]] || { echo "请用已登录 Codex 的普通账号运行，脚本会按需调用 sudo" >&2; exit 1; }
-for program in codex qtmcp cargo go python3 systemctl systemd-run sudo pkcheck; do
+programs=(codex qtmcp python3 systemctl systemd-run sudo pkcheck)
+if [[ -f $ROOT/Cargo.toml ]]; then
+    programs+=(cargo go)
+else
+    # CI 包在根目录携带两份可执行文件。先确认两者都能在部署机运行。
+    "$ROOT/ai-bot" --version
+    "$ROOT/feishu-go-ws" --version
+fi
+for program in "${programs[@]}"; do
     command -v "$program" >/dev/null || { echo "缺少 $program" >&2; exit 1; }
 done
 [[ -e $REFERENCE ]] || { echo "找不到参考配置 $REFERENCE" >&2; exit 1; }
@@ -102,13 +113,16 @@ if not profile.exists():
 print(f'配置：{config}\nCodex profile：{profile}')
 PY
 
-(
-    cd "$ROOT/tools/feishu-go-ws"
-    go build -trimpath -o "$CONFIG_DIR/bin/feishu-go-ws.new" .
-)
-chmod 0755 "$CONFIG_DIR/bin/feishu-go-ws.new"
-mv -f "$CONFIG_DIR/bin/feishu-go-ws.new" "$CONFIG_DIR/bin/feishu-go-ws"
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p ai-bot
-install -m 0755 "$ROOT/target/release/ai-bot" "$CONFIG_DIR/bin/ai-bot.new"
-mv -f "$CONFIG_DIR/bin/ai-bot.new" "$CONFIG_DIR/bin/ai-bot"
+if [[ -f $ROOT/Cargo.toml ]]; then
+    (cd "$ROOT/tools/feishu-go-ws" && go build -trimpath -o "$CONFIG_DIR/bin/feishu-go-ws.new" .)
+    chmod 0755 "$CONFIG_DIR/bin/feishu-go-ws.new"
+    cargo build --locked --release --manifest-path "$ROOT/Cargo.toml" -p ai-bot
+    install -m 0755 "$ROOT/target/release/ai-bot" "$CONFIG_DIR/bin/ai-bot.new"
+else
+    install -m 0755 "$ROOT/feishu-go-ws" "$CONFIG_DIR/bin/feishu-go-ws.new"
+    install -m 0755 "$ROOT/ai-bot" "$CONFIG_DIR/bin/ai-bot.new"
+fi
+for binary in feishu-go-ws ai-bot; do
+    mv -f "$CONFIG_DIR/bin/$binary.new" "$CONFIG_DIR/bin/$binary"
+done
 exec "$HERE/install-codex-service.sh" ${START:+"$START"}
