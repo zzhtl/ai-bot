@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# 只在临时目录生成文件。所有特权操作及服务调用都由替身记录。
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+sandbox=$(mktemp -d)
+trap 'rm -rf -- "$sandbox"' EXIT
+export HOME=$sandbox/home PATH=$sandbox/bin:$PATH LOG=$sandbox/calls
+export HTTPS_PROXY=https://private.example.invalid
+config=$HOME/config/ai-bot
+legacy=$HOME/.config/systemd/user/ai-bot.service
+unit=$sandbox/etc/systemd/system/ai-bot.service
+rule=$sandbox/etc/polkit-1/rules.d/49-ai-bot-restart.rules
+mkdir -p "$sandbox/bin" "$config/bin" "$(dirname "$legacy")" "$(dirname "$unit")" "$(dirname "$rule")"
+sed "s|=/etc/|=$sandbox/etc/|g" "$here/install-codex-service.sh" > "$sandbox/install.sh"
+printf '[agent]\nbackend = "codex"\n' > "$config/config.toml"
+echo 'FEISHU_APP_SECRET=fake' > "$config/ai-bot.env"
+ln -s /bin/false "$config/bin/ai-bot"
+echo 'Description=ai-bot Feishu Codex bridge' > "$legacy"
+
+cat > "$sandbox/bin/stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "${0##*/} $*" >> "$LOG"
+case ${0##*/} in
+    sudo)
+        case $1 in
+            install) [[ ${!#} == "${HOME%/*}"/etc/* ]] || exit 2 ;;
+            systemctl|systemd-run) ;;
+            *) exit 2 ;;
+        esac
+        exec "$@" ;;
+    systemctl)
+        if [[ $1 == show ]]; then echo "${FRAGMENT:-}"; fi
+        if [[ $1 == restart ]]; then exit "${RESTART_STATUS:-0}"; fi ;;
+    systemd-run) exit "${DOCTOR_STATUS:-0}" ;;
+    pkcheck) exit "${AUTH_STATUS:-0}" ;;
+esac
+STUB
+chmod +x "$sandbox/bin/stub"
+for cmd in sudo systemd-run systemctl pkcheck; do ln -s stub "$sandbox/bin/$cmd"; done
+run() { bash "$sandbox/install.sh" "$@"; }
+fail() { echo "测试失败 $*" >&2; exit 1; }
+
+# 同名系统服务、自检失败、没有重启权限都不能影响旧服务。
+if FRAGMENT=/usr/lib/systemd/system/ai-bot.service run; then fail "覆盖其他部署"; fi
+if DOCTOR_STATUS=1 run; then fail "忽略自检失败"; fi
+if AUTH_STATUS=1 run; then fail "忽略权限不足"; fi
+[[ ! -e $unit && -f $legacy ]] || fail "提前切换"
+run --no-start
+if grep -Eq ' (enable|disable|restart|stop|start) ' "$LOG"; then fail "提前启停"; fi
+[[ -f $legacy && -f $unit ]] || fail "未按 --no-start 安装"
+grep -Fq "systemd-run --quiet --pipe --wait --collect --uid=$(id -un) " "$LOG"
+grep -Fxq "User=$(id -un)" "$unit"
+grep -Fxq 'WantedBy=multi-user.target' "$unit"
+grep -Fxq "EnvironmentFile=$config/ai-bot.env" "$unit"
+grep -Fxq "EnvironmentFile=$config/systemd.env" "$unit"
+grep -Fq "$HTTPS_PROXY" "$config/systemd.env"
+[[ $(stat -c %a "$config/systemd.env") == 600 ]] || fail "环境文件权限错误"
+if grep -Eq 'private.example|FEISHU_APP_SECRET' "$unit"; then fail "unit 泄露环境"; fi
+SYSTEMD_UNIT_PATH=/usr/lib/systemd/system systemd-analyze verify "$unit"
+
+if FRAGMENT=$unit RESTART_STATUS=1 run; then fail "忽略重启失败"; fi
+[[ -f $legacy ]] || fail "重启失败后丢失旧服务"
+grep -Fxq 'sudo systemctl disable --now ai-bot.service' "$LOG"
+grep -Fxq 'systemctl --user start ai-bot.service' "$LOG"
+
+: > "$LOG"
+FRAGMENT=$unit run
+[[ ! -f $legacy && -f $legacy.bak ]] || fail "旧服务未备份"
+grep -Fxq 'systemctl --user stop ai-bot.service' "$LOG"
+grep -Fxq 'systemctl --user disable ai-bot.service' "$LOG"
+grep -Fxq 'sudo systemctl enable ai-bot.service' "$LOG"
+grep -Fxq 'systemctl restart ai-bot' "$LOG"
+# 用 JavaScript 引擎加载生成的规则，验证授权范围。
+echo 'let check; const polkit = { Result: { YES: "yes" }, addRule: fn => check = fn };' > "$sandbox/check.js"
+cat "$rule" >> "$sandbox/check.js"
+cat >> "$sandbox/check.js" <<'JS'
+const USER = typeof ARGV === "undefined" ? process.argv[2] : ARGV[0];
+const request = {user: USER, id: "org.freedesktop.systemd1.manage-units", unit: "ai-bot.service", verb: "restart"};
+function allowed(params) {
+    const details = Object.assign({}, request, params);
+    return check({id: details.id, lookup: key => details[key]}, {user: details.user}) === "yes";
+}
+if (!allowed({})) throw Error("restart denied");
+for (const change of [{user: "other-" + USER}, {id: "other"}, {unit: "other.service"},
+                      {verb: "start"}, {verb: "stop"}, {verb: undefined}]) {
+    if (allowed(change)) throw Error(JSON.stringify(change));
+}
+JS
+js=node
+command -v node >/dev/null || js=gjs
+"$js" "$sandbox/check.js" "$(id -un)"
+
+: > "$LOG"
+FRAGMENT=$unit run
+if grep -Eq ' --user |sudo systemctl restart' "$LOG"; then fail "仍需用户服务或 sudo 重启"; fi
+grep -Fxq 'systemctl restart ai-bot' "$LOG"

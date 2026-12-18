@@ -16,15 +16,35 @@
 
 ## 本机 Codex 部署
 
+日常重启只需用部署账号执行一条命令。
+
+```bash
+systemctl restart ai-bot
+```
+
+**已有用户级部署只需迁移一次。** 在部署机上用原账号进入新版项目目录，执行以下命令。它直接复用 `~/config/ai-bot` 下的程序、配置和密钥，旧程序无需支持 `--restart`。
+
+```bash
+deploy/install-codex-service.sh
+```
+
+安装和迁移需要 sudo 和支持 JavaScript 规则的 polkit。如果系统级 `ai-bot.service` 已由其他部署占用，脚本会退出。
+
+脚本在自检和权限检查通过后停止用户级服务，启动系统级服务。启动检查失败时会尝试恢复先前运行的用户级服务。切换成功后，脚本会禁用旧服务，将原文件备份为 `~/.config/systemd/user/ai-bot.service.bak`。切换会中断正在处理的任务，可在原卡片点「重试」。
+
+系统服务使用 `/etc/systemd/system/ai-bot.service`，以部署时的普通账号运行，开机自动启动。脚本写入的 `/etc/polkit-1/rules.d/49-ai-bot-restart.rules` 只授权该账号重启 `ai-bot.service`。卸载或更换部署账号时一并移除这条规则。
+
+### 首次部署与升级
+
 从旧名称 `ai-boot` 升级时，先停止并禁用旧服务，再将配置、数据目录和 Codex profile 改名为 `ai-bot`，更新配置中的路径及 profile。数据库 `ai-boot.db` 和存在的 `-wal`、`-shm` 文件也须一起改为 `ai-bot.db`；迁移原数据后再启动，避免创建空数据库。历史附件路径可用旧数据目录到新目录的符号链接保留。旧 Jira 写回标记仍参与查重。
 
-飞书应用已经配置好、本机 Codex 已登录、qtmcp 可用时，运行：
+配置好飞书应用、登录 Codex 并确认 qtmcp 可用后，用普通账号运行部署脚本。
 
 ```bash
 deploy/setup-codex.sh /home/qingteng/qt/ai-bot/config.toml
 ```
 
-参考配置提供飞书 App ID、白名单、上下文和卡片设置；也兼容目录中的 `dev.toml`。密钥用同目录的 `ai-bot.env` / `dev.env`，或填入 `~/config/ai-bot/ai-bot.env` 的 `FEISHU_APP_SECRET`。脚本生成 `~/config/ai-bot/config.toml`、`ai-bot.env` 和 `bin/ai-bot`，注册并启动用户级 systemd 服务；已有配置、密钥和 profile 保留。qtmcp 配置默认使用 `~/.config/qtmcp/config.toml`，可通过 `QTMCP_CONFIG` 指定。完整字段见 `config.codex.example.toml`。Codex 不支持 `budget_usd`，用 `timeout_secs` 限制单轮执行时间；Codex 示例及未指定超时的新部署预留 7200 秒（2 小时），参考配置或已有配置中的超时保留。停止或超时只停止本地 Agent，已触发的远端任务需按具体 ID 查询，不能假定同时停止。
+参考配置提供飞书 App ID、白名单、上下文和卡片设置；也兼容目录中的 `dev.toml`。密钥用同目录的 `ai-bot.env` / `dev.env`，或填入 `~/config/ai-bot/ai-bot.env` 的 `FEISHU_APP_SECRET`。脚本生成 `~/config/ai-bot/config.toml`、`ai-bot.env` 和 `bin/ai-bot`，调用上述脚本安装并启动系统级服务；已有配置、密钥和 profile 保留。qtmcp 配置默认使用 `~/.config/qtmcp/config.toml`，可通过 `QTMCP_CONFIG` 指定。完整字段见 `config.codex.example.toml`。Codex 不支持 `budget_usd`，用 `timeout_secs` 限制单轮执行时间；Codex 示例及未指定超时的新部署预留 7200 秒（2 小时），参考配置或已有配置中的超时保留。停止或超时只停止本地 Agent，已触发的远端任务需按具体 ID 查询，不能假定同时停止。
 
 新生成的 `[agent]` 默认 `model = "gpt-6-astra"`、`effort = "high"`；升级已有部署时，在服务实际使用的配置中补上这两项并重启。新会话、续接和重试每次都显式传入，启动和每轮日志记录模型及推理强度。
 
@@ -38,19 +58,14 @@ Codex 的进度、答案和失败卡片将模型、推理强度下拉框和「�
 
 MCP 默认沿用本机 Codex 配置，qtmcp 应先在本机配置好。生成的 profile 为已有 qtmcp 设置 `default_tools_approval_mode = "approve"`，避免兼有读写 action 的工具在无人值守模式下被审批阻塞；如显式配置 `[[agent.mcp]]`，只覆盖对应 server 的字段，保留本机其他 server。排错优先读取内部文档、代码和日志，写操作只在当前任务明确授权时执行；继续同一任务沿用授权。OTEL 直接使用本机 `[otel]`，无需复制到 profile；收到最终结果后让 Codex 正常退出，保证日志有机会 flush。
 
-Codex 默认传递服务环境中的 SSH agent、Git、Java/Go/Rust、Kubernetes/Docker 和代理设置，部署脚本保存已设置的工具路径与连接配置；SSH agent 使用用户 systemd manager 的环境，避免固定过期 socket。终端后来更改的变量不会自动更新已运行的服务，可更新 unit 或 `ai-bot.env` 后重启；额外变量按需加入 `agent.codex.env_passthrough`，App Secret 等其他密钥不自动传给 Agent。
+部署时会将当前终端的工具路径、Git、Java/Go/Rust、Kubernetes/Docker、代理和 `SSH_AUTH_SOCK` 等设置写入 `~/config/ai-bot/systemd.env`（0600）。服务随后读取 `ai-bot.env`，可在此覆盖变量。SSH agent 的 socket 可能随登录会话变化，需要时请指定稳定路径。额外变量按需加入 `agent.codex.env_passthrough`，App Secret 等其他密钥不自动传给 Agent。
 
 ```bash
-systemctl --user status ai-bot
-journalctl --user -u ai-bot -f
-~/config/ai-bot/bin/ai-bot --start
-~/config/ai-bot/bin/ai-bot --stop
-~/config/ai-bot/bin/ai-bot --restart
+systemctl status ai-bot
+journalctl -u ai-bot -f
 ```
 
-这三个参数管理已安装的 `ai-bot.service`。用部署账号执行时，优先调用 `systemctl --user` 管理用户级服务；仅安装了系统级服务时调用 `sudo systemctl`。重启会中断正在处理的一轮，可以在原卡片点「重试」。
-
-需要注销后继续运行、开机自动启动时执行 `loginctl enable-linger "$USER"`。升级时重跑部署脚本；只准备部署和自检、暂不启动时添加第二个参数 `--no-start`。回退时停止服务，换回上一个二进制和配置，再重启。以下 `deploy/setup.sh`、`/etc/ai-bot` 和 Claude hook 的部署说明适用于 Claude 后端。
+升级时重跑 `deploy/setup-codex.sh`。在参考配置路径后加 `--no-start` 可只安装和自检，保留当前服务的运行状态。准备切换时运行 `deploy/install-codex-service.sh`。以下 `deploy/setup.sh`、`/etc/ai-bot` 和 Claude hook 的部署说明适用于 Claude 后端。
 
 ## 工作方式
 

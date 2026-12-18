@@ -11,7 +11,8 @@ QTMCP_CONFIG_PATH=${QTMCP_CONFIG:-$HOME/.config/qtmcp/config.toml}
 START=${2:-}
 
 [[ $START == "" || $START == --no-start ]] || { echo "用法：setup-codex.sh [飞书参考配置目录] [--no-start]" >&2; exit 1; }
-for program in codex qtmcp cargo go python3 systemctl; do
+[[ $EUID -ne 0 ]] || { echo "请用已登录 Codex 的普通账号运行，脚本会按需调用 sudo" >&2; exit 1; }
+for program in codex qtmcp cargo go python3 systemctl systemd-run sudo pkcheck; do
     command -v "$program" >/dev/null || { echo "缺少 $program" >&2; exit 1; }
 done
 [[ -e $REFERENCE ]] || { echo "找不到参考配置 $REFERENCE" >&2; exit 1; }
@@ -19,7 +20,7 @@ done
 codex login status
 
 umask 077
-mkdir -p "$CONFIG_DIR/bin" "$HOME/.config/systemd/user" "$CODEX_DIR"
+mkdir -p "$CONFIG_DIR/bin" "$CODEX_DIR"
 chmod 700 "$CONFIG_DIR" "$CONFIG_DIR/bin"
 
 SETUP_REFERENCE=$REFERENCE SETUP_CONFIG=$CONFIG_DIR SETUP_CODEX=$CODEX_DIR \
@@ -98,30 +99,7 @@ if not profile.exists():
     profile.write_text('\n'.join(lines) + '\n')
     profile.chmod(0o600)
 
-unit = home / '.config/systemd/user/ai-bot.service'
-# systemd 的路径值与 shell 引号规则不同；环境值、可执行文件和参数单独引用。
-systemd_quote = lambda value: json.dumps(str(value)).replace('%', '%%').replace('$', '$$')
-unit.write_text('\n'.join([
-    '[Unit]', 'Description=ai-bot Feishu Codex bridge',
-    '[Service]', 'Type=simple',
-    f'ExecStart={systemd_quote(destination / "bin/ai-bot")} run --config {systemd_quote(config)}',
-    f'EnvironmentFile={str(secret).replace("%", "%%")}',
-    f'Environment={systemd_quote("HOME=" + str(home))}',
-    f'Environment={systemd_quote("CODEX_HOME=" + str(codex))}',
-    f'Environment={systemd_quote("PATH=" + env["PATH"])}',
-    *[f'Environment={systemd_quote(key + "=" + env[key])}' for key in (
-        'LANG', 'JAVA_HOME', 'GOPATH', 'GOROOT', 'CARGO_HOME', 'RUSTUP_HOME',
-        'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'KUBECONFIG',
-        'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',
-        'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY',
-        'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy',
-    ) if env.get(key)],
-    'Environment=AI_BOT_LOG=info', 'Restart=on-failure', 'RestartSec=5',
-    'KillMode=control-group', 'TimeoutStopSec=30', 'UMask=0077',
-    'MemoryMax=4G', 'TasksMax=512', 'NoNewPrivileges=true',
-    '[Install]', 'WantedBy=default.target', '',
-]))
-print(f'配置：{config}\nCodex profile：{profile}\n服务：{unit}')
+print(f'配置：{config}\nCodex profile：{profile}')
 PY
 
 (
@@ -133,22 +111,4 @@ mv -f "$CONFIG_DIR/bin/feishu-go-ws.new" "$CONFIG_DIR/bin/feishu-go-ws"
 cargo build --release --manifest-path "$ROOT/Cargo.toml" -p ai-bot
 install -m 0755 "$ROOT/target/release/ai-bot" "$CONFIG_DIR/bin/ai-bot.new"
 mv -f "$CONFIG_DIR/bin/ai-bot.new" "$CONFIG_DIR/bin/ai-bot"
-systemctl --user daemon-reload
-
-# 按最终 unit 的环境自检，包括 SSH agent 与构建、部署工具的配置。
-mapfile -d '' -t SERVICE_ENV < <(systemctl --user show ai-bot.service --property=Environment --value |
-    python3 -c 'import shlex,sys; [sys.stdout.buffer.write(v.encode() + b"\0") for v in shlex.split(sys.stdin.read())]')
-DOCTOR_PROPERTIES=("-p" "EnvironmentFile=$CONFIG_DIR/ai-bot.env")
-for value in "${SERVICE_ENV[@]}"; do
-    DOCTOR_PROPERTIES+=("-p" "Environment=$value")
-done
-systemd-run --user --quiet --pipe --wait --collect \
-    "${DOCTOR_PROPERTIES[@]}" \
-    "$CONFIG_DIR/bin/ai-bot" doctor --config "$CONFIG_DIR/config.toml"
-
-if [[ $START != --no-start ]]; then
-    systemctl --user enable ai-bot
-    systemctl --user restart ai-bot
-    systemctl --user --no-pager --lines=0 status ai-bot
-fi
-echo "查看日志：journalctl --user -u ai-bot -f"
+exec "$HERE/install-codex-service.sh" ${START:+"$START"}
